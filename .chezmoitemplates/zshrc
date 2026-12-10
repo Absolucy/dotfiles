@@ -18,6 +18,8 @@ zinit as wait'!0' lucid for \
 		OMZP::dotnet \
 	has="zoxide" \
 		OMZP::zoxide \
+	has="mise" \
+		OMZP::mise \
 	has="atuin" \
 		ellie/atuin \
 	blockf atpull="zinit creinstall -q ." \
@@ -34,8 +36,6 @@ zinit as wait'!0' lucid for \
 		MenkeTechnologies/zsh-cargo-completion \
 	as="completion" blockf has="tldr" mv="zsh_tealdeer -> _tldr" \
 		https://github.com/dbrgn/tealdeer/blob/main/completion/zsh_tealdeer \
-	as="completion" blockf has="pnpm" \
-		https://github.com/baliestri/pnpm.plugin.zsh/blob/main/_pnpm \
 	has="fzf" \
 		Aloxaf/fzf-tab \
 	blockf \
@@ -49,16 +49,164 @@ zinit as wait'!0' lucid for \
 
 ## Setup
 bindkey -d
+zmodload zsh/terminfo
 WORDCHARS='*?_-.[]~=&;!#$%^(){}<>/ '$'\n'
-autoload -Uz select-word-style
+autoload -Uz select-word-style add-zle-hook-widget
 select-word-style normal
 zstyle ':zle:*' word-style unspecified
 
+if (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} )); then
+	_lucy_zle_smkx() { echoti smkx }
+	_lucy_zle_rmkx() { echoti rmkx }
+	add-zle-hook-widget -Uz zle-line-init _lucy_zle_smkx
+	add-zle-hook-widget -Uz zle-line-finish _lucy_zle_rmkx
+fi
+
 ## Actual keybindings
-bindkey "^[[1;3C" forward-word
-bindkey "^[[1;3D" backward-word
-bindkey "^[[1;5C" forward-word
-bindkey "^[[1;5D" backward-word
-bindkey "^[[H" beginning-of-line
-bindkey "^[[F" end-of-line
+[[ -n ${terminfo[kRIT3]} ]] && bindkey "${terminfo[kRIT3]}" forward-word
+[[ -n ${terminfo[kLFT3]} ]] && bindkey "${terminfo[kLFT3]}" backward-word
+[[ -n ${terminfo[kRIT5]} ]] && bindkey "${terminfo[kRIT5]}" forward-word
+[[ -n ${terminfo[kLFT5]} ]] && bindkey "${terminfo[kLFT5]}" backward-word
+[[ -n ${terminfo[khome]} ]] && bindkey "${terminfo[khome]}" beginning-of-line
+[[ -n ${terminfo[kend]} ]] && bindkey "${terminfo[kend]}" end-of-line
+[[ -n ${terminfo[kdch1]} ]] && bindkey "${terminfo[kdch1]}" delete-char
 bindkey "^H" backward-kill-word
+
+# bare `claude` gets the flag; anything with args (subcommands etc) passes through untouched
+claude() {
+	if (( $# == 0 )); then
+		clear
+		command claude --dangerously-skip-permissions
+		return
+	fi
+	command claude "$@"
+}
+
+agy() {
+	if (( $# == 0 )); then
+		clear
+		command agy --dangerously-skip-permissions
+		return
+	fi
+	command agy "$@"
+}
+
+nwt() {
+	local branch="" suffix="" base="" dir=""
+	local -a pos=()
+	while (( $# > 0 )); do
+		case "$1" in
+			-b|--branch)
+				(( $# >= 2 )) || { print -ru2 -- "nwt: $1 requires a value"; return 1 }
+				branch="$2"
+				shift 2
+				;;
+			--branch=*)
+				branch="${1#*=}"
+				shift
+				;;
+			-s|--suffix)
+				(( $# >= 2 )) || { print -ru2 -- "nwt: $1 requires a value"; return 1 }
+				suffix="$2"
+				shift 2
+				;;
+			--suffix=*)
+				suffix="${1#*=}"
+				shift
+				;;
+			--base)
+				(( $# >= 2 )) || { print -ru2 -- "nwt: $1 requires a value"; return 1 }
+				base="$2"
+				shift 2
+				;;
+			--base=*)
+				base="${1#*=}"
+				shift
+				;;
+			-p|--path)
+				(( $# >= 2 )) || { print -ru2 -- "nwt: $1 requires a value"; return 1 }
+				dir="$2"
+				shift 2
+				;;
+			--path=*)
+				dir="${1#*=}"
+				shift
+				;;
+			-h|--help)
+				print -r -- "usage: nwt <suffix> [branch] [base] [-b|--branch <branch>] [-s|--suffix <suffix>] [--base <ref>] [-p|--path <dir>]"
+				return 0
+				;;
+			-*)
+				print -ru2 -- "nwt: unknown option: $1"
+				return 1
+				;;
+			*)
+				pos+=("$1")
+				shift
+				;;
+		esac
+	done
+
+	if (( ${#pos} >= 2 )) && [[ -n $branch || -n $suffix ]]; then
+		print -ru2 -- "nwt: unexpected argument: ${pos[2]}"
+		return 1
+	fi
+	if (( ${#pos} == 3 )) && [[ -n $base ]]; then
+		print -ru2 -- "nwt: unexpected argument: ${pos[3]}"
+		return 1
+	fi
+	if (( ${#pos} > 3 )); then
+		print -ru2 -- "nwt: unexpected argument: ${pos[4]}"
+		return 1
+	fi
+
+	local name="${pos[1]}"
+	(( ${#pos} >= 2 )) && branch="${pos[2]}"
+	(( ${#pos} == 3 )) && base="${pos[3]}"
+
+	[[ -z $branch ]] && branch="$name"
+	[[ -z $suffix ]] && suffix="${name:-$branch}"
+	[[ -z $base ]] && base="HEAD"
+
+	if [[ -z $branch ]]; then
+		print -ru2 -- "usage: nwt <suffix> [branch] [base] [-b|--branch <branch>] [-s|--suffix <suffix>] [--base <ref>] [-p|--path <dir>]"
+		return 1
+	fi
+
+	local listing main
+	listing="$(git worktree list --porcelain 2>/dev/null)" || {
+		print -ru2 -- "nwt: not inside a git repo"
+		return 1
+	}
+	main="${listing%%$'\n'*}"
+	main="${${main#worktree }:a}"
+
+	[[ -z $dir ]] && dir="${main:h}/${main:t}-${suffix}"
+	dir="${dir:a}"
+
+	if git show-ref --verify --quiet "refs/heads/${branch}"; then
+		git worktree add "$dir" "$branch" || return 1
+	else
+		git worktree add -b "$branch" "$dir" "$base" || return 1
+	fi
+
+	if [[ -e "${main}/config/dev_overrides.txt" ]]; then
+		mkdir -p "${dir}/config"
+		cp "${main}/config/dev_overrides.txt" "${dir}/config/dev_overrides.txt"
+	fi
+
+	if [[ -d "${main}/data/player_saves" && ! -e "${dir}/data/player_saves" && ! -L "${dir}/data/player_saves" ]]; then
+		mkdir -p "${dir}/data"
+		ln -s "${main}/data/player_saves" "${dir}/data/player_saves"
+	fi
+
+	# skip anything the checkout already has, some repos track their .claude
+	local item
+	for item in AGENTS.md CLAUDE.md .agents .claude; do
+		if [[ -e "${main}/${item}" && ! -e "${dir}/${item}" && ! -L "${dir}/${item}" ]]; then
+			ln -s "${main}/${item}" "${dir}/${item}"
+		fi
+	done
+
+	print -r -- "worktree ready: ${dir} (branch ${branch})"
+}
